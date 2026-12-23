@@ -114,7 +114,7 @@ private fun CatseApp(load: (Uri) -> CatseInstrument) {
                         Metric("Aligned bars",r.alignedBars.toString());Metric("Sample", "${r.start} → ${r.end}")
                         Metric("Return correlation",r.returnCorrelation);Metric("30-bar normalized path area",r.pathSignature)
                         Metric("Lead/lag scan (±5 bars)",r.leadLag);Metric("Wasserstein return distance",r.wasserstein)
-                        Metric("Extreme-event clustering",r.eventClustering);Metric("SMT-proxy divergence events",r.smtEvents.toString())
+                        Metric("Extreme-event clustering",r.eventClustering);Metric("SMT-proxy divergence events",r.smtEvents.toString());Metric("Volatility regime split",r.volatilityRegimes)
                     }}
                     item{Text("4. Out-of-sample predictive comparison",style=MaterialTheme.typography.titleLarge)}
                     items(r.horizons){h->SectionCard("${h.horizon}-minute NQ direction"){
@@ -124,7 +124,7 @@ private fun CatseApp(load: (Uri) -> CatseInstrument) {
                         Metric("Baseline / CATSE Brier", "${fmt(h.baselineBrier)} / ${fmt(h.catseBrier)}")
                         Metric("Baseline / CATSE accuracy", "${fmt(h.baselineAccuracy)} / ${fmt(h.catseAccuracy)}")
                         Metric("Baseline / CATSE net return", "${fmt(h.baselineNetReturnBps)} / ${fmt(h.catseNetReturnBps)} bp per forecast")
-                        Metric("CATSE label-permutation p-value",fmt(h.permutationP))
+                        Metric("CATSE label-permutation p-value / BH q-value", "${fmt(h.permutationP)} / ${fmt(h.fdrQ)}")
                     }}
                     item{SectionCard("5. Research limitations and integrity"){r.warnings.forEach{Text("• $it",style=MaterialTheme.typography.bodySmall)}}}
                 } else {
