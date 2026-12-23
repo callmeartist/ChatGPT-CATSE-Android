@@ -23,6 +23,7 @@ data class HorizonResult(
     val baselineAucCi: String,
     val catseAucCi: String,
     val permutationP: Double?,
+    val fdrQ: Double?,
     val catseNetReturnBps: Double?,
     val baselineNetReturnBps: Double?
 )
@@ -36,6 +37,7 @@ data class CatseReport(
     val wasserstein: String,
     val eventClustering: String,
     val smtEvents: Int,
+    val volatilityRegimes: String,
     val horizons: List<HorizonResult>,
     val warnings: List<String>
 )
@@ -62,7 +64,9 @@ object CatseEngine {
         val wass = wasserstein(er.takeLast(min(500, er.size)), nr.takeLast(min(500, nr.size)))
         val cluster = eventClustering(nr)
         val smt = smtCount(eb, nb, yb)
-        val horizons = listOf(5, 15, 30).map { h -> validate(eb, nb, yb, er, nr, yr, h, roundTripCostBps) }
+        val rawHorizons = listOf(5, 15, 30).map { h -> validate(eb, nb, yb, er, nr, yr, h, roundTripCostBps) }
+        val qValues = benjaminiHochberg(rawHorizons.map { it.permutationP })
+        val horizons = rawHorizons.mapIndexed { index, result -> result.copy(fdrQ = qValues[index]) }
         val warnings = mutableListOf<String>()
         if (times.size < 3000) warnings += "Short sample: results may be unstable and should be treated as preliminary."
         if (horizons.any { (it.catseAuc ?: .5) <= (it.baselineAuc ?: .5) }) warnings += "CATSE does not outperform the baseline at every horizon. Do not assume an incremental edge."
@@ -70,7 +74,7 @@ object CatseEngine {
         warnings += "Walk-forward split is chronological with a horizon-sized purge at the train/test boundary."
         warnings += "Reported returns are simplified directional returns less the user-entered round-trip cost; they do not model queue position, spread dynamics, market impact or partial fills."
         warnings += "SMT is represented by rolling relative-extreme divergence features; it is a benchmark proxy, not a full discretionary ICT/SMT implementation."
-        return CatseReport(times.size, times.first(), times.last(), corrText, fmt(area), lag, fmt(wass), cluster, smt, horizons, warnings)
+        return CatseReport(times.size, times.first(), times.last(), corrText, fmt(area), lag, fmt(wass), cluster, smt, volatilityRegimeSummary(nr), horizons, warnings)
     }
 
     private fun validate(es: List<CatseBar>, nq: List<CatseBar>, ym: List<CatseBar>, er: List<Double>, nr: List<Double>, yr: List<Double>, h: Int, cost: Double): HorizonResult {
@@ -99,7 +103,7 @@ object CatseEngine {
         val bRet = netReturn(test, bp, cost); val cRet = netReturn(test, cp, cost)
         return HorizonResult(h, bAuc, cAuc, bBrier, cBrier, bAcc, cAcc, test.size,
             bootstrapCi(labels, bp, 120), bootstrapCi(labels, cp, 120),
-            permutationP(labels, cp, cAuc ?: .5, 120), cRet, bRet)
+            permutationP(labels, cp, cAuc ?: .5, 120), null, cRet, bRet)
     }
 
     private fun baselineFeatures(es: List<CatseBar>, nq: List<CatseBar>, ym: List<CatseBar>, er: List<Double>, nr: List<Double>, yr: List<Double>, i: Int): DoubleArray {
@@ -217,6 +221,36 @@ object CatseEngine {
     private fun accuracy(y:List<Int>,p:List<Double>)=y.indices.count{(p[it]>=.5)==(y[it]==1)}.toDouble()/y.size
     private fun netReturn(s:List<Sample>,p:List<Double>,cost:Double):Double {var sum=0.0;for(i in s.indices){val side=if(p[i]>=.5)1 else -1;sum+=side*s[i].futureReturn*10000.0-cost};return sum/s.size}
     private fun bootstrapCi(y:List<Int>,p:List<Double>,b:Int):String {val vals=mutableListOf<Double>();val block=5;repeat(b){val yy=mutableListOf<Int>();val pp=mutableListOf<Double>();while(yy.size<y.size){val start=(0 until y.size).random();for(k in 0 until block){if(yy.size>=y.size)break;val j=(start+k)%y.size;yy+=y[j];pp+=p[j]}};auc(yy,pp)?.let{vals+=it}};if(vals.isEmpty())return "N/A";vals.sort();return "${fmt(vals[(.025*(vals.size-1)).toInt()])}–${fmt(vals[(.975*(vals.size-1)).toInt()])}"}
-    private fun permutationP(y:List<Int>,p:List<Double>,observed:Double,b:Int):Double? {if(observed.isNaN())return null;var exceed=0;repeat(b){val shuffled=y.shuffled();if((auc(shuffled,p)?:.5)>=observed)exceed++};return (exceed+1.0)/(b+1.0)}
+    private fun permutationP(y:List<Int>,p:List<Double>,observed:Double,b:Int):Double? {
+        if(observed.isNaN())return null
+        var exceed=0
+        repeat(b){
+            val block=5
+            val starts=(y.indices step block).toList().shuffled()
+            val shuffled=mutableListOf<Int>()
+            for(start in starts)for(k in start until min(y.size,start+block))shuffled+=y[k]
+            if((auc(shuffled,p)?:.5)>=observed)exceed++
+        }
+        return (exceed+1.0)/(b+1.0)
+    }
+    private fun benjaminiHochberg(p:List<Double?>):List<Double?> {
+        val valid=p.mapIndexedNotNull{idx,v->v?.let{idx to it}}.sortedBy{it.second}
+        val out=MutableList<Double?>(p.size){null}
+        var running=1.0
+        for(i in valid.indices.reversed()){
+            val (idx,value)=valid[i]
+            running=min(running,value*valid.size/(i+1.0))
+            out[idx]=running.coerceIn(0.0,1.0)
+        }
+        return out
+    }
+    private fun volatilityRegimeSummary(r:List<Double>):String {
+        if(r.size<60)return "Insufficient data"
+        val vol=r.indices.mapNotNull{i->if(i>=20){val w=r.subList(i-20,i);sqrt(w.sumOf{it*it}/w.size)}else null}
+        val cut=vol.sorted()[vol.size/2]
+        val low=r.indices.filter{i->i>=20 && sqrt(r.subList(i-20,i).sumOf{it*it}/20.0)<=cut}.map{r[it]}
+        val high=r.indices.filter{i->i>=20 && sqrt(r.subList(i-20,i).sumOf{it*it}/20.0)>cut}.map{r[it]}
+        return "NQ low-vol bars: ${low.size}; high-vol bars: ${high.size} (rolling 20-bar realized-volatility median split)"
+    }
     private fun fmt(x:Double?)=x?.let{String.format(java.util.Locale.US,"%.4f",it)}?:"N/A"
 }
