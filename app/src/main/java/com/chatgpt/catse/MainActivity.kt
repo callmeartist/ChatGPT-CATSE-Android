@@ -84,8 +84,8 @@ private fun parseCsvLine(line: String): List<String> {
     return out
 }
 
+@Composable
 private fun CatseApp(load: (Uri) -> Instrument) {
-    val context = androidx.compose.ui.platform.LocalContext.current
     val files = remember { mutableStateMapOf<String, Instrument>() }
     var message by remember { mutableStateOf("Import one CSV for each market to begin.") }
     var report by remember { mutableStateOf<Metrics?>(null) }
