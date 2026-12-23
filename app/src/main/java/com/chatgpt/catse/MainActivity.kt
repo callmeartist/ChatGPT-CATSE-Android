@@ -16,19 +16,6 @@ import androidx.compose.ui.unit.dp
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.Locale
-import kotlin.math.ln
-import kotlin.math.sqrt
-
-private data class Bar(val time: String, val close: Double)
-private data class Instrument(val symbol: String, val bars: List<Bar>)
-private data class Metrics(
-    val aligned: Int,
-    val corrESNQ: Double?,
-    val corrESYM: Double?,
-    val corrNQYM: Double?,
-    val area: Double?,
-    val leadLag: String
-)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -36,227 +23,118 @@ class MainActivity : ComponentActivity() {
         setContent { CatseApp { uri -> readCsv(uri) } }
     }
 
-    private fun readCsv(uri: Uri): Instrument {
+    private fun readCsv(uri: Uri): CatseInstrument {
         val input = contentResolver.openInputStream(uri) ?: error("Cannot open selected file")
         input.use { stream ->
             val lines = BufferedReader(InputStreamReader(stream)).readLines()
-            require(lines.size >= 3) { "CSV must contain a header and at least two data rows." }
+            require(lines.size >= 502) { "CSV needs a header and at least 500 data rows." }
             val header = parseCsvLine(lines.first()).map { it.trim().lowercase(Locale.US) }
-            fun indexOf(names: List<String>): Int =
-                header.indexOfFirst { h -> names.any { h == it || h.replace(" ", "_") == it } }
-            val timeIndex = indexOf(listOf("time (utc)", "time_utc", "timestamp", "datetime", "time", "date"))
-            val closeIndex = indexOf(listOf("close", "last", "price"))
-            require(timeIndex >= 0 && closeIndex >= 0) {
-                "Required columns not found. Need a timestamp column and close."
+            fun indexOf(vararg names: String): Int = header.indexOfFirst { h ->
+                names.any { h == it || h.replace(" ", "_") == it.replace(" ", "_") }
+            }
+            val ti = indexOf("time (utc)", "time_utc", "timestamp", "datetime", "time", "date")
+            val oi = indexOf("open")
+            val hi = indexOf("high")
+            val li = indexOf("low")
+            val ci = indexOf("close", "last", "price")
+            val vi = indexOf("volume", "vol")
+            require(listOf(ti, oi, hi, li, ci, vi).all { it >= 0 }) {
+                "Required CSV columns: timestamp, open, high, low, close, volume."
             }
             val bars = lines.drop(1).mapNotNull { line ->
-                val cols = parseCsvLine(line)
-                if (cols.size <= maxOf(timeIndex, closeIndex)) null
-                else {
-                    val time = cols[timeIndex].trim()
-                    val close = cols[closeIndex].trim().toDoubleOrNull()
-                    if (time.isBlank() || close == null || close <= 0.0) null else Bar(time, close)
-                }
+                val c = parseCsvLine(line)
+                if (c.size <= listOf(ti,oi,hi,li,ci,vi).max()) null else try {
+                    val time=c[ti].trim()
+                    val o=c[oi].trim().toDouble(); val h=c[hi].trim().toDouble()
+                    val l=c[li].trim().toDouble(); val close=c[ci].trim().toDouble()
+                    val volume=c[vi].trim().toDouble()
+                    if(time.isBlank() || listOf(o,h,l,close,volume).any{!it.isFinite()} ||
+                        o<=0 || h<=0 || l<=0 || close<=0 || volume<0 || h<maxOf(o,close,l) || l>minOf(o,close,h)) null
+                    else CatseBar(time,o,h,l,close,volume)
+                } catch (_: Exception) { null }
             }.distinctBy { it.time }.sortedBy { it.time }
-            require(bars.size >= 3) { "Not enough valid close-price rows." }
-            return Instrument("CSV", bars)
+            require(bars.size >= 500) { "Only ${bars.size} valid rows. At least 500 are required." }
+            return CatseInstrument("CSV", bars)
         }
     }
 }
 
 private fun parseCsvLine(line: String): List<String> {
-    val out = mutableListOf<String>()
-    val cell = StringBuilder()
-    var quoted = false
-    var i = 0
-    while (i < line.length) {
-        val c = line[i]
-        if (c == '"') {
-            if (quoted && i + 1 < line.length && line[i + 1] == '"') {
-                cell.append('"'); i++
-            } else quoted = !quoted
-        } else if (c == ',' && !quoted) {
-            out.add(cell.toString()); cell.clear()
-        } else cell.append(c)
-        i++
-    }
-    out.add(cell.toString())
-    return out
+    val out=mutableListOf<String>(); val cell=StringBuilder(); var quoted=false; var i=0
+    while(i<line.length){val c=line[i];if(c=='"'){if(quoted&&i+1<line.length&&line[i+1]=='"'){cell.append('"');i++}else quoted=!quoted}
+        else if(c==','&&!quoted){out.add(cell.toString());cell.clear()}else cell.append(c);i++}
+    out.add(cell.toString());return out
 }
 
 @Composable
-private fun CatseApp(load: (Uri) -> Instrument) {
-    val files = remember { mutableStateMapOf<String, Instrument>() }
-    var message by remember { mutableStateOf("Import one CSV for each market to begin.") }
-    var report by remember { mutableStateOf<Metrics?>(null) }
-    var busy by remember { mutableStateOf(false) }
+private fun CatseApp(load: (Uri) -> CatseInstrument) {
+    val files= remember { mutableStateMapOf<String,CatseInstrument>() }
     var target by remember { mutableStateOf("ES") }
-
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            try {
-                busy = true
-                val instrument = load(uri)
-                files[target] = instrument.copy(symbol = target)
-                report = null
-                message = "$target imported: ${instrument.bars.size} valid close rows."
-            } catch (e: Exception) {
-                message = e.message ?: "Could not read this CSV."
-            } finally { busy = false }
-        }
+    var message by remember { mutableStateOf("Import your ES, NQ and YM one-minute OHLCV CSV files.") }
+    var report by remember { mutableStateOf<CatseReport?>(null) }
+    var costText by remember { mutableStateOf("1.0") }
+    var busy by remember { mutableStateOf(false) }
+    val picker= rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null) try {busy=true;val parsed=load(uri);files[target]=parsed.copy(symbol=target);report=null
+            message="$target loaded: ${parsed.bars.size} valid rows."}catch(e:Exception){message=e.message?:"CSV import failed."}finally{busy=false}
     }
-
     MaterialTheme {
         Scaffold { padding ->
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+            LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 item {
-                    Spacer(Modifier.height(14.dp))
-                    Text("CHATGPT CATSE", style = MaterialTheme.typography.headlineMedium)
-                    Text("Cross-Asset Temporal Signature Engine", style = MaterialTheme.typography.titleSmall)
-                    Text("On-device exploratory research • v0.1.0", style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(12.dp))
+                    Text("CHATGPT CATSE",style=MaterialTheme.typography.headlineMedium)
+                    Text("Cross-Asset Temporal Signature Engine",style=MaterialTheme.typography.titleSmall)
+                    Text("CATSE v2.0 • On-device quantitative research",style=MaterialTheme.typography.bodySmall)
                 }
                 item {
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("1. Import market data", style = MaterialTheme.typography.titleMedium)
-                            Text("Select CSV files containing a timestamp and close column. UTC timestamps are strongly recommended.")
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("ES", "NQ", "YM").forEach { symbol ->
-                                    FilterChip(selected = target == symbol, onClick = { target = symbol }, label = { Text(symbol) })
-                                }
-                            }
-                            Button(onClick = { picker.launch(arrayOf("text/*", "application/*", "*/*")) }, enabled = !busy) {
-                                Text(if (busy) "Reading…" else "Choose $target CSV")
-                            }
-                            listOf("ES", "NQ", "YM").forEach { symbol ->
-                                val data = files[symbol]
-                                Text("$symbol: " + (data?.let { "${it.bars.size} rows • ${it.bars.first().time} → ${it.bars.last().time}" } ?: "not imported"),
-                                    style = MaterialTheme.typography.bodyMedium)
-                            }
-                            Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
+                    Card(Modifier.fillMaxWidth()) {Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                        Text("1. Import synchronized market data",style=MaterialTheme.typography.titleMedium)
+                        Text("Use ES, NQ and YM 1-minute CSVs with timestamp, open, high, low, close and volume. UTC ISO timestamps are recommended.")
+                        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){listOf("ES","NQ","YM").forEach{FilterChip(selected=target==it,onClick={target=it},label={Text(it)})}}
+                        Button(onClick={picker.launch(arrayOf("text/*","application/*","*/*")),enabled=!busy){Text(if(busy)"Reading…" else "Choose $target CSV")}
+                        listOf("ES","NQ","YM").forEach{s->Text("$s: "+(files[s]?.let{"${it.bars.size} rows • ${it.bars.first().time} → ${it.bars.last().time}"}?:"not imported"),style=MaterialTheme.typography.bodySmall)}
+                        Text(message,color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.bodySmall)
+                    }}
                 }
                 item {
-                    Button(
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = files.keys.containsAll(listOf("ES", "NQ", "YM")),
-                        onClick = {
-                            try {
-                                report = analyze(files.getValue("ES"), files.getValue("NQ"), files.getValue("YM"))
-                                message = "Analysis complete. Interpret results as diagnostics, not trade signals."
-                            } catch (e: Exception) { message = e.message ?: "Analysis failed." }
-                        }
-                    ) { Text("Run CATSE diagnostics") }
+                    Card(Modifier.fillMaxWidth()){Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                        Text("2. Validation settings",style=MaterialTheme.typography.titleMedium)
+                        OutlinedTextField(value=costText,onValueChange={costText=it},label={Text("Round-trip cost (basis points)")},singleLine=true)
+                        Text("Default is 1.0 bp. Change this to reflect your own commission, spread and slippage assumptions.")
+                        Button(modifier=Modifier.fillMaxWidth(),enabled=files.keys.containsAll(listOf("ES","NQ","YM"))&&!busy,onClick={
+                            try {val cost=costText.toDouble();report=CatseEngine.analyze(files.getValue("ES"),files.getValue("NQ"),files.getValue("YM"),cost);message="CATSE v2 research run completed."}
+                            catch(e:Exception){message=e.message?:"Analysis failed."}
+                        }){Text("Run CATSE v2 research")}
+                    }}
                 }
-                item {
-                    Text("2. Research diagnostics", style = MaterialTheme.typography.titleLarge)
-                    val m = report
-                    if (m == null) {
-                        Text("Import all three markets, then run diagnostics.")
-                    } else {
-                        MetricCard("Aligned timestamps", m.aligned.toString())
-                        MetricCard("ES ↔ NQ return correlation", fmt(m.corrESNQ))
-                        MetricCard("ES ↔ YM return correlation", fmt(m.corrESYM))
-                        MetricCard("NQ ↔ YM return correlation", fmt(m.corrNQYM))
-                        MetricCard("Normalized path-area diagnostic", fmt(m.area))
-                        MetricCard("Lead/lag scan (±3 bars)", m.leadLag)
-                    }
+                val r=report
+                if(r!=null){
+                    item{SectionCard("3. Data and cross-market diagnostics"){
+                        Metric("Aligned bars",r.alignedBars.toString());Metric("Sample", "${r.start} → ${r.end}")
+                        Metric("Return correlation",r.returnCorrelation);Metric("30-bar normalized path area",r.pathSignature)
+                        Metric("Lead/lag scan (±5 bars)",r.leadLag);Metric("Wasserstein return distance",r.wasserstein)
+                        Metric("Extreme-event clustering",r.eventClustering);Metric("SMT-proxy divergence events",r.smtEvents.toString())
+                    }}
+                    item{Text("4. Out-of-sample predictive comparison",style=MaterialTheme.typography.titleLarge)}
+                    items(r.horizons){h->SectionCard("${h.horizon}-minute NQ direction"){
+                        Metric("Test observations",h.testN.toString())
+                        Metric("Baseline AUC",fmt(h.baselineAuc)+"  •  95% block-bootstrap CI ${h.baselineAucCi}")
+                        Metric("CATSE AUC",fmt(h.catseAuc)+"  •  95% block-bootstrap CI ${h.catseAucCi}")
+                        Metric("Baseline / CATSE Brier", "${fmt(h.baselineBrier)} / ${fmt(h.catseBrier)}")
+                        Metric("Baseline / CATSE accuracy", "${fmt(h.baselineAccuracy)} / ${fmt(h.catseAccuracy)}")
+                        Metric("Baseline / CATSE net return", "${fmt(h.baselineNetReturnBps)} / ${fmt(h.catseNetReturnBps)} bp per forecast")
+                        Metric("CATSE label-permutation p-value",fmt(h.permutationP))
+                    }}
+                    item{SectionCard("5. Research limitations and integrity"){r.warnings.forEach{Text("• $it",style=MaterialTheme.typography.bodySmall)}}}
+                } else {
+                    item{SectionCard("CATSE v2 modules"){Text("Path signatures (levels 1–3), antisymmetric cross-asset areas, temporal lead/lag, Wasserstein distance, event clustering, SMT-proxy features, baseline-vs-enhanced logistic models, chronological purged holdout, block-bootstrap intervals and label-permutation checks.")}}
                 }
-                item {
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(16.dp)) {
-                            Text("Method notes", style = MaterialTheme.typography.titleMedium)
-                            Text("• Returns are close-to-close log returns on the exact timestamp intersection.")
-                            Text("• Path area is the mean signed antisymmetric area of cumulative standardized return paths for ES/NQ/YM; it is descriptive, not a forecast.")
-                            Text("• Lead/lag is the largest absolute pairwise return correlation over offsets −3…+3; this is not causal evidence.")
-                            Text("• This release does not implement a walk-forward predictive model, fees, slippage, or significance tests.")
-                        }
-                    }
-                }
-                item {
-                    Text("Research integrity", style = MaterialTheme.typography.titleMedium)
-                    Text("No metric here proves a tradable edge. Validate hypotheses with out-of-sample walk-forward tests, realistic execution costs, multiple-testing controls, and independent sessions.")
-                    Spacer(Modifier.height(24.dp))
-                }
+                item{Text("Research tool only. No trade execution or live signals. A positive AUC or backtest result is not evidence of a durable profitable edge.",style=MaterialTheme.typography.bodySmall);Spacer(Modifier.height(24.dp))}
             }
         }
     }
 }
-
-@Composable
-private fun MetricCard(label: String, value: String) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp)) {
-            Text(label, style = MaterialTheme.typography.labelLarge)
-            Text(value, style = MaterialTheme.typography.headlineSmall)
-        }
-    }
-}
-
-private fun fmt(v: Double?): String = v?.let { String.format(Locale.US, "%.4f", it) } ?: "N/A"
-
-private fun analyze(es: Instrument, nq: Instrument, ym: Instrument): Metrics {
-    val a = es.bars.associate { it.time to it.close }
-    val b = nq.bars.associate { it.time to it.close }
-    val c = ym.bars.associate { it.time to it.close }
-    val times = a.keys.intersect(b.keys).intersect(c.keys).sorted()
-    require(times.size >= 20) { "Only ${times.size} common timestamps. Need at least 20 for diagnostics." }
-    val re = mutableListOf<Double>(); val rn = mutableListOf<Double>(); val ry = mutableListOf<Double>()
-    for (i in 1 until times.size) {
-        val t0 = times[i - 1]; val t1 = times[i]
-        re += ln(a.getValue(t1) / a.getValue(t0))
-        rn += ln(b.getValue(t1) / b.getValue(t0))
-        ry += ln(c.getValue(t1) / c.getValue(t0))
-    }
-    val area = pathArea(re, rn, ry)
-    val pairs = listOf("ES/NQ" to Pair(re, rn), "ES/YM" to Pair(re, ry), "NQ/YM" to Pair(rn, ry))
-    var best = "No stable lead/lag"
-    var bestAbs = -1.0
-    for ((name, p) in pairs) for (lag in -3..3) {
-        if (lag == 0) continue
-        val x = mutableListOf<Double>(); val y = mutableListOf<Double>()
-        for (i in p.first.indices) {
-            val j = i + lag
-            if (j in p.second.indices) { x += p.first[i]; y += p.second[j] }
-        }
-        val r = corr(x, y) ?: continue
-        if (kotlin.math.abs(r) > bestAbs) {
-            bestAbs = kotlin.math.abs(r)
-            best = "$name offset $lag bars: ${fmt(r)}"
-        }
-    }
-    return Metrics(times.size, corr(re, rn), corr(re, ry), corr(rn, ry), area, best)
-}
-
-private fun corr(x: List<Double>, y: List<Double>): Double? {
-    if (x.size != y.size || x.size < 3) return null
-    val mx = x.average(); val my = y.average()
-    var cov = 0.0; var vx = 0.0; var vy = 0.0
-    for (i in x.indices) {
-        val dx = x[i] - mx; val dy = y[i] - my
-        cov += dx * dy; vx += dx * dx; vy += dy * dy
-    }
-    val d = sqrt(vx * vy)
-    return if (d > 0.0) cov / d else null
-}
-
-private fun pathArea(x: List<Double>, y: List<Double>, z: List<Double>): Double? {
-    if (x.size != y.size || y.size != z.size || x.size < 3) return null
-    fun scale(v: List<Double>): List<Double> {
-        val sd = sqrt(v.sumOf { (it - v.average()) * (it - v.average()) } / v.size)
-        return if (sd == 0.0) v.map { 0.0 } else v.map { it / sd }
-    }
-    val sx = scale(x); val sy = scale(y); val sz = scale(z)
-    var cx = 0.0; var cy = 0.0; var cz = 0.0
-    var signed = 0.0
-    for (i in sx.indices) {
-        val nx = cx + sx[i]; val ny = cy + sy[i]; val nz = cz + sz[i]
-        signed += (cx * ny - cy * nx) + (cy * nz - cz * ny) + (cz * nx - nz * cx)
-        cx = nx; cy = ny; cz = nz
-    }
-    return signed / (2.0 * sx.size)
-}
+@Composable private fun SectionCard(title:String,content:@Composable ColumnScope.()->Unit){Card(Modifier.fillMaxWidth()){Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){Text(title,style=MaterialTheme.typography.titleMedium);content()}}}
+@Composable private fun Metric(label:String,value:String){Column{Text(label,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.secondary);Text(value,style=MaterialTheme.typography.bodyLarge)}}
+private fun fmt(v:Double?)=v?.let{String.format(Locale.US,"%.4f",it)}?:"N/A"
