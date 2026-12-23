@@ -2,49 +2,52 @@
 
 **Cross-Asset Temporal Signature Engine — Android research application**
 
-A free, on-device research tool for exploring whether cross-asset temporal ordering and normalized price-path signatures add information beyond ordinary return correlation.
+A free, on-device CATSE v2 research implementation for NQ, ES and YM one-minute OHLCV data. No server, paid API, account, or network permission is required for analysis.
 
-## Current scope
+## CATSE v2 modules currently implemented
 
-- Import ES, NQ and YM 1-minute OHLCV CSV files using Android's document picker.
-- Parse common timestamp headers: `time (UTC)`, `time_utc`, `timestamp`, `datetime`, or `time`.
-- Align instruments by timestamp intersection.
-- Calculate same-minute log-return correlation.
-- Calculate a normalized antisymmetric cumulative-path area diagnostic.
-- Estimate simple lead/lag return correlations over ±3 minutes.
-- Keep the analysis on-device; no account, server, paid API, or network permission is required.
+- Import ES, NQ and YM CSV files with timestamp, OHLCV fields.
+- Exact timestamp-intersection alignment; no forward filling.
+- Close-to-close log returns and pairwise cross-market correlations.
+- Three-dimensional normalized path signatures with first-, second- and selected third-order iterated-integral terms.
+- Antisymmetric pairwise path areas and a three-market path-area diagnostic.
+- Pairwise lead/lag return-correlation scan over offsets -5 to +5.
+- Empirical Wasserstein-1 distance between recent return distributions.
+- Extreme-return event clustering and decaying event-intensity features.
+- Rolling relative-extreme SMT-proxy features.
+- NQ direction targets at 5, 15 and 30 minutes.
+- Baseline price-action/cross-market logistic model versus enhanced CATSE feature model.
+- Chronological 70/30 holdout with horizon-sized purge at the boundary.
+- AUC, Brier score, accuracy and simplified cost-adjusted directional-return metrics.
+- Circular block-bootstrap AUC confidence intervals, block-permutation label test, and Benjamini-Hochberg q-values across the three tested horizons.
+- Rolling realized-volatility regime counts.
 
-## Input CSV format
+## CSV requirements
 
-Each file needs a timestamp column and these numeric columns:
+Each instrument file must contain a timestamp column and numeric columns:
 
 `open, high, low, close, volume`
 
-The timestamp should ideally be UTC and consistently formatted across all three instruments. One-minute data is recommended. The first release accepts common ISO and date-time formats.
+Accepted timestamp headers include `time (UTC)`, `time_utc`, `timestamp`, `datetime`, `time`, and `date`. ISO 8601 UTC timestamps are strongly recommended and all three files must use a consistent timestamp representation. One-minute bars are expected. At least 500 valid rows and 500 common timestamps are required.
 
-## Build the APK
+## Build and install
 
-This repository uses GitHub Actions. Every push to `main` that changes Android project files triggers **Build ChatGPT CATSE Android APK**.
+Every push to `main` triggers the **Build ChatGPT CATSE Android APK** GitHub Actions workflow.
 
-1. Open the **Actions** tab.
-2. Select **Build ChatGPT CATSE Android APK**.
-3. Open the latest successful run.
-4. Download the `ChatGPT-CATSE-Android-debug-apk` artifact.
-5. Extract and install `app-debug.apk` on your Android device. You may need to allow installation from the browser or file manager.
+1. Open the [Actions page](https://github.com/callmeartist/ChatGPT-CATSE-Android/actions).
+2. Open the latest successful **Build ChatGPT CATSE Android APK** run.
+3. Download the `ChatGPT-CATSE-Android-debug-apk` artifact.
+4. Extract the ZIP and install `app-debug.apk` on Android. Allow installation from the browser or file manager if prompted.
 
-You can also run the workflow manually using **Run workflow**.
+## Research limitations
 
-## Research caution
+This is a research implementation, not a validated trading system. The enhanced model is a regularized logistic-regression baseline, not a deep or state-of-the-art sequence learner. The SMT features are mechanical rolling-extreme proxies, not a full discretionary ICT implementation. The reported walk-forward holdout is a single chronological split, not a multi-fold nested walk-forward study. Block bootstrap and permutation checks are finite Monte Carlo diagnostics. The cost-adjusted forecast return is simplified and overlapping forecast horizons are not a portfolio execution simulation. Slippage, commissions, spread, market impact, partial fills, exchange fees and contract-specific tick-value sizing must be modeled more fully before any profitability claim.
 
-This is an exploratory research application, not a trading signal service. Correlation, path area, and lead/lag statistics do not establish predictive power or profitability. Any proposed edge must be tested with timestamp-safe, walk-forward validation, realistic costs, multiple-testing controls, and independent data.
+AUC above 0.5, a low p-value, or a positive average return does not by itself establish a durable edge. Use independent data and additional rolling out-of-sample tests before drawing conclusions.
 
 ## Technology
 
 - Kotlin
-- Jetpack Compose
+- Jetpack Compose / Material 3
 - Android SDK 35
 - GitHub Actions APK build
-
-## Project status
-
-Initial Android foundation. The on-device diagnostics are a compact first implementation and are not yet a full port of the desktop CATSE research engine.
