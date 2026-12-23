@@ -57,7 +57,7 @@ object CatseEngine {
         val eb = times.map { e.getValue(it) }; val nb = times.map { n.getValue(it) }; val yb = times.map { y.getValue(it) }
         val er = returns(eb); val nr = returns(nb); val yr = returns(yb)
         val corrText = "ES/NQ ${fmt(corr(er,nr))} • ES/YM ${fmt(corr(er,yr))} • NQ/YM ${fmt(corr(nr,yr))}"
-        val area = signatureArea(er, nr, yr, er.size - 30, er.size)
+        val area = signatureArea(er, nr, yr, er.size, er.size)
         val lag = leadLag(er, nr, yr)
         val wass = wasserstein(er.takeLast(min(500, er.size)), nr.takeLast(min(500, nr.size)))
         val cluster = eventClustering(nr)
@@ -124,10 +124,12 @@ object CatseEngine {
             val dx=x[k]; val dy=y[k]; val dz=z[k]
             val d=doubleArrayOf(dx,dy,dz)
             val old=doubleArrayOf(px,py,pz)
+            val previousL2=l2.copyOf()
             for (u in 0..2) for (v in 0..2) {
-                l3[u*9+v*3+0] += (old[u]*old[v]*d[0])/2.0
-                l3[u*9+v*3+1] += (old[u]*old[v]*d[1])/2.0
-                l3[u*9+v*3+2] += (old[u]*old[v]*d[2])/2.0
+                for (w in 0..2) {
+                    val idx=u*9+v*3+w
+                    l3[idx] += previousL2[u*3+v]*d[w] + 0.5*old[u]*d[v]*d[w] + (d[u]*d[v]*d[w])/6.0
+                }
                 l2[u*3+v] += old[u]*d[v] + 0.5*d[u]*d[v]
             }
             px+=dx; py+=dy; pz+=dz
@@ -196,10 +198,21 @@ object CatseEngine {
     private fun corr(a:List<Double>,b:List<Double>):Double? {if(a.size!=b.size||a.size<3)return null;val x=a.average();val y=b.average();var c=0.0;var u=0.0;var v=0.0;for(i in a.indices){val dx=a[i]-x;val dy=b[i]-y;c+=dx*dy;u+=dx*dx;v+=dy*dy};val d=sqrt(u*v);return if(d>0)c/d else null}
     private fun signatureArea(a:List<Double>,b:List<Double>,c:List<Double>,end:Int,start:Int):Double? {if(end<=30)return null;val from=max(0,end-30);var x=0.0;var y=0.0;var z=0.0;var area=0.0;for(i in from until end){val nx=x+a[i];val ny=y+b[i];val nz=z+c[i];area+=(x*ny-y*nx)+(y*nz-z*ny)+(z*nx-x*nz);x=nx;y=ny;z=nz};return area/(2.0*(end-from))}
     private fun leadLag(a:List<Double>,b:List<Double>,c:List<Double>):String {var best=0.0;var desc="none";for((name,p) in listOf("ES/NQ" to (a to b),"ES/YM" to(a to c),"NQ/YM" to(b to c)))for(lag in -5..5)if(lag!=0){val x=mutableListOf<Double>();val y=mutableListOf<Double>();for(i in 1 until p.first.size){val j=i+lag;if(j in p.second.indices){x+=p.first[i];y+=p.second[j]}};val r=corr(x,y)?:continue;if(abs(r)>best){best=abs(r);desc="$name lag $lag • ${fmt(r)}"}};return desc}
-    private fun wasserstein(a:List<Double>,b:List<Double>):Double? {if(a.isEmpty()||b.isEmpty())return null;val x=a.sorted();val y=b.sorted();val n=max(x.size,y.size);var s=0.0;for(i in 0 until n)s+=x[(i*x.size/n).coerceAtMost(x.lastIndex)]-y[(i*y.size/n).coerceAtMost(y.lastIndex)];return abs(s/n)}
+    private fun wasserstein(a:List<Double>,b:List<Double>):Double? {if(a.isEmpty()||b.isEmpty())return null;val x=a.sorted();val y=b.sorted();val n=max(x.size,y.size);var s=0.0;for(i in 0 until n)s+=abs(x[(i*x.size/n).coerceAtMost(x.lastIndex)]-y[(i*y.size/n).coerceAtMost(y.lastIndex)]);return s/n}
     private fun eventClustering(r:List<Double>):String {if(r.size<30)return "N/A";val m=r.average();val sd=sqrt(r.sumOf{(it-m).pow(2)}/r.size);val flags=r.map{if(abs(it-m)>2*sd)1 else 0};var adjacent=0;for(i in 1 until flags.size)if(flags[i]==1&&flags[i-1]==1)adjacent++;val count=flags.sum();return "$count extreme bars • $adjacent adjacent pairs"}
     private fun smtCount(a:List<CatseBar>,b:List<CatseBar>,c:List<CatseBar>):Int {var count=0;for(i in 15 until a.size){val aa=a.subList(i-15,i);val bb=b.subList(i-15,i);val cc=c.subList(i-15,i);if((a[i].high>aa.maxOf{it.high}&&b[i].high<=bb.maxOf{it.high})||(a[i].low<aa.minOf{it.low}&&b[i].low>=bb.minOf{it.low})||(a[i].high>aa.maxOf{it.high}&&c[i].high<=cc.maxOf{it.high})||(a[i].low<aa.minOf{it.low}&&c[i].low>=cc.minOf{it.low}))count++};return count}
-    private fun auc(y:List<Int>,p:List<Double>):Double? {val pos=y.indices.filter{y[it]==1};val neg=y.indices.filter{y[it]==0};if(pos.isEmpty()||neg.isEmpty())return null;var wins=0.0;for(i in pos)for(j in neg)wins+=when{p[i]>p[j]->1.0;p[i]==p[j]->.5;else->0.0};return wins/(pos.size*neg.size)}
+    private fun auc(y:List<Int>,p:List<Double>):Double? {
+        val pos=y.count{it==1}; val neg=y.size-pos
+        if(pos==0||neg==0)return null
+        val order=p.indices.sortedBy{p[it]}
+        var rankSum=0.0; var i=0
+        while(i<order.size){var j=i+1;while(j<order.size&&p[order[j]]==p[order[i]])j++
+            val avgRank=(i+1+j)/2.0
+            for(k in i until j)if(y[order[k]]==1)rankSum+=avgRank
+            i=j
+        }
+        return (rankSum-pos*(pos+1)/2.0)/(pos.toDouble()*neg)
+    }
     private fun brier(y:List<Int>,p:List<Double>)=y.indices.map{(p[it]-y[it]).pow(2)}.average()
     private fun accuracy(y:List<Int>,p:List<Double>)=y.indices.count{(p[it]>=.5)==(y[it]==1)}.toDouble()/y.size
     private fun netReturn(s:List<Sample>,p:List<Double>,cost:Double):Double {var sum=0.0;for(i in s.indices){val side=if(p[i]>=.5)1 else -1;sum+=side*s[i].futureReturn*10000.0-cost};return sum/s.size}
