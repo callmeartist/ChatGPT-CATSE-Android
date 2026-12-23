@@ -92,7 +92,7 @@ private fun CatseApp(load: (Uri) -> CatseInstrument) {
                         Text("1. Import synchronized market data",style=MaterialTheme.typography.titleMedium)
                         Text("Use ES, NQ and YM 1-minute CSVs with timestamp, open, high, low, close and volume. UTC ISO timestamps are recommended.")
                         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){listOf("ES","NQ","YM").forEach{FilterChip(selected=target==it,onClick={target=it},label={Text(it)})}}
-                        Button(onClick={picker.launch(arrayOf("text/*","application/*","*/*")),enabled=!busy){Text(if(busy)"Reading…" else "Choose $target CSV")}
+                        Button(onClick={picker.launch(arrayOf("text/*","application/*","*/*"))},enabled=!busy){Text(if(busy)"Reading…" else "Choose $target CSV")}
                         listOf("ES","NQ","YM").forEach{s->Text("$s: "+(files[s]?.let{"${it.bars.size} rows • ${it.bars.first().time} → ${it.bars.last().time}"}?:"not imported"),style=MaterialTheme.typography.bodySmall)}
                         Text(message,color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.bodySmall)
                     }}
